@@ -3,7 +3,7 @@
   "name": "io.github.GKihlstadius/mr-mail",
   "title": "Mr Mail",
   "description": "Local Windows email client with 28 tools: read, draft, send on request, calendar and clean up.",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "websiteUrl": "https://github.com/GKihlstadius/mr-mail",
   "repository": {
     "url": "https://github.com/GKihlstadius/mr-mail",
@@ -12,9 +12,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/GKihlstadius/mr-mail/releases/download/v0.7.2/MrMail-0.7.2.mcpb",
-      "version": "0.7.2",
-      "fileSha256": "5a495b70b325b653d44c32ad8f368fb4e85b1c3e51569442e3b0badb40ff4513",
+      "identifier": "https://github.com/GKihlstadius/mr-mail/releases/download/v0.7.3/MrMail-0.7.3.mcpb",
+      "version": "0.7.3",
+      "fileSha256": "0b466fa5e7e87ecacc0c8bf99aa618e68ddd947ba1af34af2401471f67c23ce9",
       "transport": {
         "type": "stdio"
       }

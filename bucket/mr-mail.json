@@ -1,12 +1,12 @@
 {
-    "version": "0.7.2",
+    "version": "0.7.3",
     "description": "A fast, private email client for Windows that your AI agents can drive.",
     "homepage": "https://github.com/GKihlstadius/mr-mail",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/GKihlstadius/mr-mail/releases/download/v0.7.2/MrMail-Setup-0.7.2.exe#/dl.7z",
-            "hash": "1a000afc86b0e658db5c9cfb69aa3e1999f3dd2257ad868de05807ec16a87d37"
+            "url": "https://github.com/GKihlstadius/mr-mail/releases/download/v0.7.3/MrMail-Setup-0.7.3.exe#/dl.7z",
+            "hash": "4cd7b15d666e94796f1dd8359588da5b46bd7105d68093ff1354902341b78669"
         }
     },
     "installer": {
