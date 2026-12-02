@@ -59,6 +59,7 @@ export const main: Record<string, string> = {
   'Det finns inget att ångra.': 'There is nothing to undo.',
   'Mejlen gick inte att hitta längre.': 'The emails could not be found any more.',
   'Bilagan hittades inte.': 'The attachment was not found.',
+  'Bilagorna som ska följa med mejlet går inte att hämta längre. Lägg till dem igen.': 'The attachments that should go with the email can no longer be fetched. Add them again.',
   'Modellen gav inga användbara snabbsvar. Försök igen.': 'The model gave no usable quick replies. Try again.',
   'Filen är för stor för att vara en signaturexport.': 'The file is too large to be a signature export.',
   'Filtypen kan vara farlig och öppnas inte direkt. Spara den i stället.': 'This file type can be dangerous and is not opened directly. Save it instead.',

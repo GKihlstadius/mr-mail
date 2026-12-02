@@ -1107,6 +1107,12 @@ try {
   check('Utkastet öppnas med texten kvar', true);
   check('Utkastet har kvar mottagaren', (await again.locator('#to').inputValue()).includes(karin));
   check('Utkastet har kvar bilagan', (await again.locator('.chip:has-text("offert.txt")').count()) === 1);
+  // Ändra och spara före Skicka: det öppnade utkastet tas bort när den nya versionen sparas, bilagan ska ändå följa med.
+  await again.locator('.editor').click({ position: { x: 20, y: 12 } });
+  await again.keyboard.press('Control+Home');
+  await again.keyboard.type('PS. ');
+  await again.keyboard.press('Control+s');
+  await again.waitForSelector('.compose-busy:has-text("sparat")', { timeout: 15000 }).catch(() => undefined);
   const closedAgain = again.waitForEvent('close', { timeout: 30000 });
   await again.click('.btn.send');
   await closedAgain;

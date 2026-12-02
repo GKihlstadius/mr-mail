@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, type WebContents, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, shell, dialog, Menu, Tray, net } from 'electron';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,8 @@ import { buildMessages, buildTaskMessages, parseQuickReplies, taskCliPrompt, typ
 import { Store } from './db';
 import { AccountSession, probeImap, testImap, type Credential } from './imap';
 import { defaultDeps, discover, findWorkingConfig, type Candidate } from './discover';
-import { buildRaw, sendRaw, testSmtp, type OutgoingPart, type SmtpSecret } from './smtp';
+import { buildRaw, sendRaw, testSmtp, type SmtpSecret } from './smtp';
+import { createOutgoing } from './outgoing';
 import { parseMessage, extractAttachment, isCalendarPart } from './parse';
 import { inviteIdentity, inviteReplyMail, partstatToResponse } from './invite';
 import { buildEvent, partstatOf, withoutMethod } from '../shared/ics';
@@ -1245,87 +1246,24 @@ function safeName(name: string) {
   return basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 180) || 'bilaga';
 }
 
-// Utkast. Varje svarsfönster har en nyckel i rubriken X-Brevlada-Draft (fast namn, äldre utkast känns igen), så att en ny version
-// ersätter den förra och utkastet försvinner när mejlet skickas.
-const DRAFT_HEADER = 'X-Brevlada-Draft';
-const draftVersions = new Map<string, { accountId: string; path: string; uid: number }[]>();
-const consumedDrafts = new Set<string>();
-
-async function removeDraftVersions(msg: OutgoingMessage, key: string, keep: { accountId: string; path: string; uid?: number } | null) {
-  const old = key ? (draftVersions.get(key) ?? []) : [];
-  const targets = [...old];
-  if (msg.draftOf && !consumedDrafts.has(msg.draftOf)) {
-    const src = store.getMessage(msg.draftOf);
-    if (src) targets.push({ accountId: src.accountId, path: src.folder, uid: src.uid });
-  }
-  // Versioner som inte hann registreras (till exempel om servern saknar UIDPLUS) hittas via rubriken.
-  if (key) {
-    for (const a of store.listAccounts()) {
-      const s = sessions.get(a.id);
-      const drafts = s?.rolePath('drafts');
-      if (!s || !drafts) continue;
-      const uids = await s.searchHeader(drafts, DRAFT_HEADER, key).catch(() => [] as number[]);
-      for (const uid of uids) if (!targets.some((t) => t.accountId === a.id && t.path === drafts && t.uid === uid)) targets.push({ accountId: a.id, path: drafts, uid });
-    }
-  }
-  // Utan UIDPLUS saknas UID för den nya versionen. UID växer alltid, så den högsta i mappen är den nya.
-  if (keep && keep.uid === undefined) {
-    const k = keep;
-    const same = targets.filter((t) => t.accountId === k.accountId && t.path === k.path).map((t) => t.uid);
-    keep = { ...k, uid: same.length ? Math.max(...same) : undefined };
-  }
-  const kept = keep;
-  const safe = targets.filter((t) => !(kept && t.accountId === kept.accountId && t.path === kept.path && t.uid === kept.uid));
-  const byFolder = new Map<string, { accountId: string; path: string; uids: number[] }>();
-  for (const t of safe) {
-    const k = `${t.accountId}|${t.path}`;
-    const e = byFolder.get(k) ?? { accountId: t.accountId, path: t.path, uids: [] };
-    e.uids.push(t.uid);
-    byFolder.set(k, e);
-  }
-  for (const e of byFolder.values()) {
-    const s = sessions.get(e.accountId);
-    if (!s) continue;
-    await s.deleteUids(e.path, e.uids);
-    store.deleteMessages(e.uids.map((uid) => store.messageIdFor(e.accountId, e.path, uid)).filter((x): x is string => !!x));
-  }
-  if (msg.draftOf) consumedDrafts.add(msg.draftOf);
-  if (key) {
-    if (keep?.uid !== undefined) draftVersions.set(key, [{ accountId: keep.accountId, path: keep.path, uid: keep.uid }]);
-    else draftVersions.delete(key);
-  }
-  if (byFolder.size) notifyChanged();
-}
+// Utkast och sändning ligger i outgoing.ts.
+const outgoing = createOutgoing({
+  account,
+  session,
+  sessions: () => [...sessions].map(([accountId, s]) => ({ accountId, session: s })),
+  getMessage: (id) => store.getMessage(id),
+  messageIdFor: (accountId, path, uid) => store.messageIdFor(accountId, path, uid),
+  deleteMessages: (ids) => store.deleteMessages(ids),
+  smtp: async (cfg, raw, recipients) => sendRaw(cfg, await smtpSecret(session(cfg.id).credentialValue), raw, recipients),
+  notifyChanged
+});
+const removeDraftVersions = outgoing.removeDraftVersions;
 
 // Sändning
 async function sendMessage(msg: OutgoingMessage, asDraft = false) {
-  const cfg = account(msg.accountId);
+  if (asDraft) return outgoing.saveDraft(msg);
+  const { cfg, raw } = await outgoing.send(msg, (e) => log(`kunde inte ta bort utkast: ${e?.message}`));
   const s = session(msg.accountId);
-  const parts: OutgoingPart[] = msg.attachments.map((a) => ({ filename: a.filename, path: a.path }));
-  if (msg.forwardOf) {
-    const src = store.getMessage(msg.forwardOf);
-    if (src) {
-      const source = await session(src.accountId).fetchSource(src.folder, src.uid);
-      const parsed = await parseMessage(source);
-      for (const att of parsed.parsed.attachments ?? []) {
-        const inline = att.contentDisposition === 'inline' && att.cid;
-        if (!inline) parts.push({ filename: att.filename || 'bilaga', content: att.content, contentType: att.contentType });
-      }
-    }
-  }
-  if (asDraft) {
-    const key = msg.draftKey || `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`;
-    const { raw } = await buildRaw(cfg, { ...msg, attachments: parts, headers: { [DRAFT_HEADER]: key } }, { draft: true });
-    const res = await s.append('drafts', raw, ['\\Draft', '\\Seen']);
-    if (!res) throw new Error(t('Kontot saknar mappen {folder}.', { folder: t('Utkast') }));
-    // Den nya versionen ligger på servern, ta bort de föregående.
-    await removeDraftVersions(msg, key, { accountId: cfg.id, path: res.path, uid: res.uid });
-    void s.syncFolderNow(res.path).catch(() => undefined);
-    return key;
-  }
-  const { raw, recipients } = await buildRaw(cfg, { ...msg, attachments: parts });
-  await sendRaw(cfg, await smtpSecret(s.credentialValue), raw, recipients);
-  await removeDraftVersions(msg, msg.draftKey ?? '', null).catch((e) => log(`kunde inte ta bort utkast: ${e?.message}`));
   if (cfg.provider !== 'gmail') {
     await s.append('sent', raw, ['\\Seen']).catch((e) => log(`kunde inte spara i Skickat: ${e?.message}`));
   }
@@ -1968,6 +1906,17 @@ function scheduleOutbox(item: OutboxItem) {
   if (ms < 6 * 3600_000) outboxTimers.set(item.id, setTimeout(() => void flushOutbox(item.id), Math.max(0, ms)));
 }
 
+// Bilagor från ett utkast eller vidarebefordrat mejl som väntar i utkorgen, sparade som filer.
+const outboxDir = (id: string) => join(app.getPath('userData'), 'utkorg', id);
+
+function clearOutboxFiles(id: string) {
+  try {
+    rmSync(outboxDir(id), { recursive: true, force: true });
+  } catch (e: any) {
+    log(`utkorg: ${e?.message}`);
+  }
+}
+
 async function queueSend(msg: OutgoingMessage, at?: number): Promise<{ queued: boolean; id?: string; due?: number }> {
   const undo = Math.max(0, Math.min(60, store.getSettings().undoSendSeconds || 0));
   const later = !!at && at > Date.now() + 30_000;
@@ -1976,8 +1925,11 @@ async function queueSend(msg: OutgoingMessage, at?: number): Promise<{ queued: b
     return { queued: false };
   }
   account(msg.accountId);
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  // Källan till bilagorna kan försvinna innan mejlet går: utkastet tas bort nedan, och appen kan startas om.
+  msg = await outgoing.detachForwarded(msg, outboxDir(id));
   const item: OutboxItem = {
-    id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
+    id,
     due: later ? at! : Date.now() + undo * 1000,
     kind: later ? 'later' : 'undo',
     created: Date.now(),
@@ -2002,6 +1954,7 @@ async function flushOutbox(id: string) {
   try {
     await sendMessage(item.msg);
     store.removeOutbox(id);
+    clearOutboxFiles(id);
     if (item.kind === 'later' && Notification.isSupported() && store.getSettings().notifications) {
       new Notification({ title: t('Skickat'), body: `${item.msg.subject || t('(inget ämne)')}\n${t('Till: {to}', { to: item.msg.to })}`.slice(0, 240) }).show();
     }
@@ -2010,7 +1963,13 @@ async function flushOutbox(id: string) {
     log(`utkorg: ${e?.message}`);
     if (Date.now() - item.due > 86400_000) {
       store.removeOutbox(id);
-      await sendMessage({ ...item.msg, draftKey: undefined }, true).catch(() => undefined);
+      // Går bilagorna inte att hämta sparas åtminstone texten.
+      const draft = { ...item.msg, draftKey: undefined };
+      const saved = await sendMessage(draft, true).then(
+        () => true,
+        () => (draft.forwardOf ? sendMessage({ ...draft, forwardOf: undefined }, true).then(() => true, () => false) : false)
+      );
+      if (saved) clearOutboxFiles(id);
       if (Notification.isSupported()) new Notification({ title: t('Kunde inte skicka'), body: t('{subject}: {error}. Mejlet ligger i Utkast.', { subject: item.msg.subject, error: e?.message }).slice(0, 240) }).show();
     } else {
       store.addOutbox({ ...item, due: Date.now() + 60_000 });
@@ -2033,6 +1992,7 @@ async function editOutbox(id: string) {
   store.removeOutbox(id);
   broadcastOutbox();
   const draftId = await agentHost.saveDraft(item.msg);
+  clearOutboxFiles(id);
   if (draftId) openCompose({ mode: 'draft', accountId: item.msg.accountId, sourceId: draftId });
   else throw new Error(t('Mejlet ligger i Utkast.'));
 }
@@ -2145,7 +2105,7 @@ const agentHost: AgentHost = {
   },
   async saveDraft(msg) {
     const key = await sendMessage(msg, true);
-    const v = key ? draftVersions.get(key)?.[0] : undefined;
+    const v = key ? outgoing.latestDraft(key) : undefined;
     if (!v) return null;
     await sessions.get(v.accountId)?.syncFolderNow(v.path).catch(() => undefined);
     return store.messageIdFor(v.accountId, v.path, v.uid);

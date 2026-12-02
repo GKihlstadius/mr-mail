@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.3
+
+- Fixed: attachments in a saved draft could disappear when the draft was opened, edited and sent. The email went out without them and without a warning. Attachments now stay with the draft, and if they really cannot be fetched you get a message instead of an email without them.
+- Fixed: the same silent loss could happen when forwarding an email that was archived or deleted while the window was open, and for drafts scheduled with Send later.
+
 ## 0.7.2
 
 - **Trusted senders:** images from the internet load right away for senders you trust. Everyone else stays blocked until you allow it.
